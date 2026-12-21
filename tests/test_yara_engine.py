@@ -30,7 +30,11 @@ class FakeYara:
         outer = self
 
         class Rules:
-            def match(self, filepath, timeout):
+            def match(self, filepath=None, data=None, timeout=None):
+                # 本物と同じく、ファイルのパス(filepath)か、中身(data)のどちらかを受け取る
+                if (filepath is None) == (data is None):
+                    raise TypeError("filepath か data の、どちらか1つを渡してください")
+                outer.last_call = {"filepath": filepath, "data": data, "timeout": timeout}
                 return [type("M", (), {"rule": n}) for n in outer.names]
 
         return Rules()
@@ -53,6 +57,16 @@ class EngineLogicTest(unittest.TestCase):
 
     def tearDown(self):
         self._tmp.cleanup()
+
+    def test_small_file_is_passed_as_data(self):
+        # 小さいファイルは、パスではなく中身(data)で渡す(日本語のファイル名でも、検査できるように)
+        fake = FakeYara(names=("A",))
+        e = YaraEngine(self.d / "rules", yara_module=fake)
+        jp = self.d / "日本語の名前.bin"
+        jp.write_bytes(b"data")
+        self.assertEqual(e.match(jp), ["A"])
+        self.assertEqual(fake.last_call["data"], b"data")
+        self.assertIsNone(fake.last_call["filepath"])
 
     def test_match_returns_rule_names(self):
         e = YaraEngine(self.d / "rules", yara_module=FakeYara(names=("A", "B")))

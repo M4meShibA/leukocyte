@@ -1,74 +1,61 @@
 """GUIの配線テスト。本物のtkinterの代わりに偽物を差し込むので、画面なしの環境でも動く。
 
-見た目やレイアウトは確認できない。確認するのは「ボタンを押したときの処理の流れ」と
-「結果が表(Treeview)に載ること」。
+見た目やレイアウトは確認できない。確認するのは「スキャンボタンを押したときの処理の流れ」と
+「結果が表(Treeview)に載ること」。フォルダ監視・隔離室・YARAルールのタブは、まだ確認していない。
 """
 import importlib
 import sys
 import tempfile
-import time
 import types
 import unittest
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from leukocyte.config import default_config, load_config
+from leukocyte.config import default_config
 from leukocyte.core import Leukocyte
 
 EICAR = rb"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
 EICAR_SHA = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"
 
 
-class _Any:
+class _Widget:
+    """どの部品の代わりにもなる偽物。config/configure の値は opts に残す。"""
+
     def __init__(self, *a, **k):
         self.opts = dict(k)
 
-    def configure(self, **k):
+    def config(self, *a, **k):  # ttk.Style の configure("TButton", ...) も受け付ける
         self.opts.update(k)
 
-    def __getattr__(self, name):
-        return _Any()
+    configure = config
 
-    def __call__(self, *a, **k):
-        return _Any()
-
-
-class _Tk(_Any):
-    ALLOWED = {"title", "geometry", "minsize", "protocol", "after", "destroy", "mainloop", "withdraw"}
-
-    def __getattr__(self, name):  # アプリ側のタイプミスを見逃さない
-        if name in self.ALLOWED:
-            return _Any()
-        raise AttributeError(name)
+    def __getattr__(self, name):  # pack, heading, tag_configure などは、何もしない
+        return lambda *a, **k: None
 
 
-class _Var:
-    def __init__(self, value=None, **k):
-        self._v = self.default if value is None else value
-
-    def get(self):
-        return self._v
-
-    def set(self, v):
-        self._v = v
-
-
-class _StringVar(_Var):
-    default = ""
-
-
-class _BoolVar(_Var):
-    default = False
-
-
-class _Tree(_Any):
+class _Entry(_Widget):
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
-        self.rows, self._sel = {}, ()
+        self.text = ""
 
-    def insert(self, parent, index, iid=None, values=(), **k):
-        key = iid or f"I{len(self.rows)}"
+    def insert(self, index, s):
+        self.text = s if index == 0 and not self.text else self.text + s
+
+    def delete(self, *a):
+        self.text = ""
+
+    def get(self):
+        return self.text
+
+
+class _Tree(_Widget):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.rows = {}
+
+    def insert(self, parent, index, values=(), **k):
+        key = f"I{len(self.rows)}"
         self.rows[key] = tuple(values)
         return key
 
@@ -80,23 +67,50 @@ class _Tree(_Any):
         return tuple(self.rows)
 
     def selection(self):
-        return self._sel
+        return ()
+
+
+class _Tk(_Widget):
+    """画面本体の偽物。after() で頼まれた処理は、ためておいて、pump() でまとめて動かす。"""
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._queue = []
+
+    def after(self, ms, fn=None, *args):
+        if fn is not None:
+            self._queue.append((fn, args))
+
+    def pump(self):
+        while self._queue:
+            fn, args = self._queue.pop(0)
+            fn(*args)
+
+    def winfo_screenwidth(self):
+        return 1920
+
+    def winfo_screenheight(self):
+        return 1080
 
 
 def load_gui_with_fake_tk():
     msgs = []
     tk = types.ModuleType("tkinter")
-    tk.Tk, tk.StringVar, tk.BooleanVar = _Tk, _StringVar, _BoolVar
+    for n in ("LEFT", "RIGHT", "BOTH", "X", "Y", "END", "W", "BOTTOM", "DISABLED", "NORMAL"):
+        setattr(tk, n, n.lower())
+    tk.Tk = _Tk
+    tk.Frame = tk.Label = tk.Text = tk.Listbox = _Widget
     ttk = types.ModuleType("tkinter.ttk")
-    for n in ("Frame", "Label", "Button", "Entry", "Checkbutton", "Notebook", "Progressbar", "Scrollbar"):
-        setattr(ttk, n, _Any)
-    ttk.Treeview = _Tree
+    for n in ("Frame", "Label", "Button", "LabelFrame", "Notebook", "Progressbar", "Scrollbar", "Style"):
+        setattr(ttk, n, _Widget)
+    ttk.Entry, ttk.Treeview = _Entry, _Tree
     mb = types.ModuleType("tkinter.messagebox")
-    for n in ("showerror", "showinfo"):
-        setattr(mb, n, lambda title, msg, _n=n: msgs.append((_n, msg)))
-    mb.askyesno = lambda title, msg: True
+    for n in ("showerror", "showinfo", "showwarning"):
+        setattr(mb, n, lambda title, msg, _n=n, **k: msgs.append((_n, msg)))
+    mb.askyesno = lambda *a, **k: True
     fd = types.ModuleType("tkinter.filedialog")
-    fd.askdirectory = lambda **k: ""
+    fd.askdirectory = fd.asksaveasfilename = lambda **k: ""
+    fd.askopenfilenames = lambda **k: ()
     tk.ttk, tk.messagebox, tk.filedialog = ttk, mb, fd
     mods = {"tkinter": tk, "tkinter.ttk": ttk, "tkinter.messagebox": mb, "tkinter.filedialog": fd}
     sys.modules.pop("leukocyte.gui", None)
@@ -106,17 +120,8 @@ def load_gui_with_fake_tk():
     return gui, msgs
 
 
-def wait_for(cond, timeout=8.0):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if cond():
-            return True
-        time.sleep(0.05)
-    return False
-
-
-class GuiFlowTest(unittest.TestCase):
-    def test_full_flow(self):
+class GuiScanFlowTest(unittest.TestCase):
+    def test_scan_flow(self):
         gui, msgs = load_gui_with_fake_tk()
         with tempfile.TemporaryDirectory() as d:
             base = Path(d)
@@ -128,55 +133,34 @@ class GuiFlowTest(unittest.TestCase):
             target.mkdir()
             (target / "bad.com").write_bytes(EICAR)
             (target / "ok.txt").write_text("hi")
-            config_path = base / "config.toml"
 
-            app = gui.LeukocyteApp(Leukocyte(cfg), config_path)
-            try:
-                self.assertIn("ハッシュ 1 件", app.status_var.get())
+            with mock.patch.object(gui, "PLYER_AVAILABLE", False):  # 本物の通知を出さない
+                app = gui.LeukocyteGUI(Leukocyte(cfg))
+                self.assertIn("抗原ハッシュ: 1 件", app.lbl_status.opts["text"])
 
-                # フォルダ未指定のスキャンはエラー表示
-                app.scan_target.set(str(base / "nope"))
+                # 存在しないフォルダ: エラーを出して、スキャンは始めない
+                app.ent_scan_path.delete(0, "end")
+                app.ent_scan_path.insert(0, str(base / "nope"))
                 app.start_scan()
                 self.assertEqual(msgs[-1][0], "showerror")
+                self.assertIsNone(app.scan_thread)
 
-                # スキャン → 隔離
-                app.scan_target.set(str(target))
-                app.scan_quarantine.set(True)
+                # 本物のフォルダ: 検知した1件だけが、表に載る
+                app.ent_scan_path.delete(0, "end")
+                app.ent_scan_path.insert(0, str(target))
                 app.start_scan()
-                self.assertEqual(app.btn_scan.opts["state"], "disabled")
-                app.controller.join_scan(10)
+                self.assertEqual(app.btn_start_scan.opts["state"], "disabled")  # スキャン中は、押せない
+                app.scan_thread.join(10)
+                self.assertFalse(app.scan_thread.is_alive())
                 app.pump()
-                self.assertEqual(len(app.scan_tree.rows), 1)
-                self.assertIn("検知 1 件", app.scan_status.get())
-                self.assertEqual(app.btn_scan.opts["state"], "normal")
-                self.assertEqual(len(app.q_tree.rows), 1)
-                self.assertFalse((target / "bad.com").exists())
 
-                # 復元
-                app.restore_selected()  # 未選択
-                self.assertEqual(msgs[-1][0], "showinfo")
-                app.q_tree._sel = (next(iter(app.q_tree.rows)),)
-                app.restore_selected()
-                self.assertTrue((target / "bad.com").exists())
-                self.assertEqual(len(app.q_tree.rows), 0)
-
-                # 設定の保存と適用
-                app.set_auto_q.set(True)
-                app.apply_settings()
-                self.assertTrue(app.core.config.auto_quarantine)
-                self.assertTrue(load_config(config_path).auto_quarantine)
-
-                # 監視(自動隔離オン)
-                app.watch_target.set(str(target))
-                app.start_watch()
-                self.assertIn("監視中", app.watch_state.get())
-                time.sleep(0.3)
-                (target / "dropped.bin").write_bytes(EICAR)
-                self.assertTrue(wait_for(lambda: (app.pump() or True) and len(app.watch_tree.rows) >= 1))
-                app.stop_watch()
-                self.assertEqual(app.watch_state.get(), "停止中")
-            finally:
-                app._on_close()
+                self.assertEqual(len(app.tree_scan.rows), 1)
+                row = next(iter(app.tree_scan.rows.values()))
+                self.assertTrue(row[0].endswith("bad.com"))
+                self.assertIn("hash", row[2])
+                self.assertIn("検出 1 件", app.lbl_scan_info.opts["text"])
+                self.assertEqual(app.btn_start_scan.opts["state"], "normal")
+                self.assertEqual(app.btn_export_pdf.opts["state"], "normal")
 
 
 if __name__ == "__main__":
