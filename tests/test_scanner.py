@@ -15,7 +15,9 @@ DB = Path(__file__).resolve().parent.parent / "signatures" / "hashes.txt"
 
 class ScannerTest(unittest.TestCase):
     def test_bundled_db_contains_eicar(self):
-        self.assertIn(hashlib.sha256(EICAR).hexdigest(), load_hashes(DB))
+        db = load_hashes(DB)
+        self.assertIn(hashlib.sha256(EICAR).hexdigest(), db)
+        self.assertIn(hashlib.sha256(EICAR + b"\n").hexdigest(), db)  # 末尾に改行が付いたもの
 
     def test_detects_known_hash_and_ignores_clean(self):
         with tempfile.TemporaryDirectory() as d:
@@ -43,7 +45,7 @@ class ScannerTest(unittest.TestCase):
 
     def test_every_line_in_bundled_db_is_readable(self):
         bad = []
-        self.assertEqual(len(load_hashes(DB, bad)), 7)
+        self.assertEqual(len(load_hashes(DB, bad)), 4)
         self.assertEqual(bad, [])
 
 
