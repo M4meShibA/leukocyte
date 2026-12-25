@@ -15,3 +15,12 @@ def get_logger(log_path: Path, name: str = "leukocyte") -> logging.Logger:
         h.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
         logger.addHandler(h)
     return logger
+
+
+def close_logger(logger: logging.Logger, log_path: Path) -> None:
+    """log_path への書き込みを終えて、ファイルを閉じる(開いたままだと、Windowsでは削除や移動ができない)。"""
+    target = str(Path(log_path).resolve())
+    for h in list(logger.handlers):
+        if getattr(h, "baseFilename", None) == target:
+            logger.removeHandler(h)
+            h.close()

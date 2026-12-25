@@ -1,3 +1,4 @@
+import hashlib
 import tempfile
 import threading
 import unittest
@@ -9,8 +10,10 @@ from leukocyte.controller import Controller
 from leukocyte.core import Leukocyte
 from leukocyte.yara_engine import YaraRulesError
 
-EICAR = rb"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
-EICAR_SHA = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"
+# 検知させるための、無害な目印。EICARをファイルに書くと、PCのウイルス対策ソフトが先に消してしまい、
+# テストが失敗することがあるので使わない
+BAD = b"leukocyte harmless test sample"
+BAD_SHA = hashlib.sha256(BAD).hexdigest()
 
 
 class BrokenYara:
@@ -24,11 +27,11 @@ class BrokenYara:
 def make_env(tmp: Path, **over):
     cfg = default_config(tmp)
     cfg.signatures_path.parent.mkdir(parents=True)
-    cfg.signatures_path.write_text(f"{EICAR_SHA}  # eicar\n", encoding="utf-8")
+    cfg.signatures_path.write_text(f"{BAD_SHA}  # test sample\n", encoding="utf-8")
     cfg = replace(cfg, use_yara=False, **over)
     target = tmp / "target"
     (target / "sub").mkdir(parents=True)
-    (target / "sub" / "bad.com").write_bytes(EICAR)
+    (target / "sub" / "bad.com").write_bytes(BAD)
     (target / "ok.txt").write_text("hello")
     return cfg, target
 
@@ -59,81 +62,103 @@ class ConfigTest(unittest.TestCase):
                 load_config(path)
 
 
-class CoreTest(unittest.TestCase):
+class CoreTestCase(unittest.TestCase):
+    """一時フォルダと、後片付けつきのLeukocyteを用意する。"""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.tmp = Path(d.name)
+
+    def make_core(self, cfg, **kwargs):
+        core = Leukocyte(cfg, **kwargs)
+        self.addCleanup(core.close)  # 後から登録したものが先に動くので、フォルダを消す前にログが閉じる
+        return core
+
+
+class CoreTest(CoreTestCase):
     def test_scan_with_and_without_quarantine(self):
-        with tempfile.TemporaryDirectory() as d:
-            cfg, target = make_env(Path(d))
-            core = Leukocyte(cfg)
-            s = core.scan(target)  # 設定どおり(自動隔離オフ)
-            self.assertEqual((len(s.findings), s.scanned), (1, 2))
-            self.assertIsNone(s.findings[0].record_id)
-            self.assertTrue((target / "sub" / "bad.com").exists())
-            s = core.scan(target, quarantine=True)
-            self.assertIsNotNone(s.findings[0].record_id)
-            self.assertFalse((target / "sub" / "bad.com").exists())
-            self.assertEqual(core.status().quarantined, 1)
-            core.restore(s.findings[0].record_id)
-            self.assertTrue((target / "sub" / "bad.com").exists())
+        cfg, target = make_env(self.tmp)
+        core = self.make_core(cfg)
+        s = core.scan(target)  # 設定どおり(自動隔離オフ)
+        self.assertEqual((len(s.findings), s.scanned), (1, 2))
+        self.assertIsNone(s.findings[0].record_id)
+        self.assertTrue((target / "sub" / "bad.com").exists())
+        s = core.scan(target, quarantine=True)
+        self.assertIsNotNone(s.findings[0].record_id)
+        self.assertFalse((target / "sub" / "bad.com").exists())
+        self.assertEqual(core.status().quarantined, 1)
+        core.restore(s.findings[0].record_id)
+        self.assertTrue((target / "sub" / "bad.com").exists())
 
     def test_auto_quarantine_setting_is_used(self):
-        with tempfile.TemporaryDirectory() as d:
-            cfg, target = make_env(Path(d), auto_quarantine=True)
-            s = Leukocyte(cfg).scan(target)
-            self.assertIsNotNone(s.findings[0].record_id)
+        cfg, target = make_env(self.tmp, auto_quarantine=True)
+        s = self.make_core(cfg).scan(target)
+        self.assertIsNotNone(s.findings[0].record_id)
 
     def test_cancel(self):
-        with tempfile.TemporaryDirectory() as d:
-            cfg, target = make_env(Path(d))
-            ev = threading.Event()
-            ev.set()
-            s = Leukocyte(cfg).scan(target, cancel=ev)
-            self.assertTrue(s.cancelled)
-            self.assertEqual(s.scanned, 0)
+        cfg, target = make_env(self.tmp)
+        ev = threading.Event()
+        ev.set()
+        s = self.make_core(cfg).scan(target, cancel=ev)
+        self.assertTrue(s.cancelled)
+        self.assertEqual(s.scanned, 0)
 
     def test_missing_signature_file_warns_but_works(self):
-        with tempfile.TemporaryDirectory() as d:
-            cfg = replace(default_config(Path(d)), use_yara=False)
-            core = Leukocyte(cfg)
-            self.assertEqual(len(core.warnings), 1)
-            self.assertEqual(core.status().signature_count, 0)
+        cfg = replace(default_config(self.tmp), use_yara=False)
+        core = self.make_core(cfg)
+        self.assertEqual(len(core.warnings), 1)
+        self.assertEqual(core.status().signature_count, 0)
+
+    def test_unreadable_signature_line_warns(self):
+        cfg, _ = make_env(self.tmp)
+        cfg.signatures_path.write_text(f"{BAD_SHA}, sample\nbroken\n", encoding="utf-8")
+        core = self.make_core(cfg)
+        self.assertEqual(core.status().signature_count, 1)
+        self.assertEqual(len(core.warnings), 1)
+        self.assertIn("行: 2", core.warnings[0])
 
     def test_scan_missing_folder(self):
-        with tempfile.TemporaryDirectory() as d:
-            cfg, _ = make_env(Path(d))
-            with self.assertRaises(NotADirectoryError):
-                Leukocyte(cfg).scan(Path(d) / "nope")
+        cfg, _ = make_env(self.tmp)
+        with self.assertRaises(NotADirectoryError):
+            self.make_core(cfg).scan(self.tmp / "nope")
 
     def test_reconfigure_failure_keeps_old_state(self):
-        with tempfile.TemporaryDirectory() as d:
-            cfg, _ = make_env(Path(d))
-            cfg.rules_dir.mkdir()
-            (cfg.rules_dir / "x.yar").write_text("rule x { condition: true }")
-            core = Leukocyte(cfg, engine_kwargs={"yara_module": BrokenYara()})
-            self.assertFalse(core.status().yara_enabled)  # 最初はuse_yara=False
-            with self.assertRaises(YaraRulesError):
-                core.reconfigure(replace(cfg, use_yara=True))
-            self.assertFalse(core.config.use_yara)  # 元の設定のまま
+        cfg, _ = make_env(self.tmp)
+        cfg.rules_dir.mkdir()
+        (cfg.rules_dir / "x.yar").write_text("rule x { condition: true }")
+        core = self.make_core(cfg, engine_kwargs={"yara_module": BrokenYara()})
+        self.assertFalse(core.status().yara_enabled)  # 最初はuse_yara=False
+        with self.assertRaises(YaraRulesError):
+            core.reconfigure(replace(cfg, use_yara=True))
+        self.assertFalse(core.config.use_yara)  # 元の設定のまま
+
+    def test_close_releases_log_file(self):
+        cfg, _ = make_env(self.tmp)
+        core = self.make_core(cfg)
+        core.log.info("x")
+        core.close()
+        cfg.log_path.unlink()  # 開いたままだと、Windowsでは削除できない
+        self.assertFalse(cfg.log_path.exists())
 
 
-class ControllerTest(unittest.TestCase):
+class ControllerTest(CoreTestCase):
     def test_scan_in_background(self):
-        with tempfile.TemporaryDirectory() as d:
-            cfg, target = make_env(Path(d))
-            c = Controller(Leukocyte(cfg))
-            c.start_scan(target, quarantine=True)
-            c.join_scan(10)
-            events = c.drain()
-            self.assertEqual([e[0] for e in events], ["scan_done"])
-            self.assertEqual(len(events[0][1].findings), 1)
-            self.assertGreaterEqual(c.progress[0], 2)
+        cfg, target = make_env(self.tmp)
+        c = Controller(self.make_core(cfg))
+        c.start_scan(target, quarantine=True)
+        c.join_scan(10)
+        events = c.drain()
+        self.assertEqual([e[0] for e in events], ["scan_done"])
+        self.assertEqual(len(events[0][1].findings), 1)
+        self.assertGreaterEqual(c.progress[0], 2)
 
     def test_scan_error_event(self):
-        with tempfile.TemporaryDirectory() as d:
-            cfg, _ = make_env(Path(d))
-            c = Controller(Leukocyte(cfg))
-            c.start_scan(Path(d) / "nope", quarantine=False)
-            c.join_scan(10)
-            self.assertEqual([e[0] for e in c.drain()], ["scan_error"])
+        cfg, _ = make_env(self.tmp)
+        c = Controller(self.make_core(cfg))
+        c.start_scan(self.tmp / "nope", quarantine=False)
+        c.join_scan(10)
+        self.assertEqual([e[0] for e in c.drain()], ["scan_error"])
 
 
 if __name__ == "__main__":

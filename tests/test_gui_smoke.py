@@ -3,11 +3,13 @@
 見た目やレイアウトは確認できない。確認するのは「スキャンボタンを押したときの処理の流れ」と
 「結果が表(Treeview)に載ること」。フォルダ監視・隔離室・YARAルールのタブは、まだ確認していない。
 """
+import hashlib
 import importlib
 import sys
 import tempfile
 import types
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -15,8 +17,10 @@ from unittest import mock
 from leukocyte.config import default_config
 from leukocyte.core import Leukocyte
 
-EICAR = rb"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
-EICAR_SHA = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"
+# 検知させるための、無害な目印。EICARをファイルに書くと、PCのウイルス対策ソフトが先に消してしまい、
+# テストが失敗することがあるので使わない
+BAD = b"leukocyte harmless test sample"
+BAD_SHA = hashlib.sha256(BAD).hexdigest()
 
 
 class _Widget:
@@ -127,15 +131,16 @@ class GuiScanFlowTest(unittest.TestCase):
             base = Path(d)
             cfg = default_config(base)
             cfg.signatures_path.parent.mkdir()
-            cfg.signatures_path.write_text(EICAR_SHA + "\n")
+            cfg.signatures_path.write_text(BAD_SHA + "\n")
             cfg = replace(cfg, use_yara=False)
             target = base / "target"
             target.mkdir()
-            (target / "bad.com").write_bytes(EICAR)
+            (target / "bad.com").write_bytes(BAD)
             (target / "ok.txt").write_text("hi")
 
-            with mock.patch.object(gui, "PLYER_AVAILABLE", False):  # 本物の通知を出さない
-                app = gui.LeukocyteGUI(Leukocyte(cfg))
+            # フォルダを消す前に、ログを閉じる
+            with closing(Leukocyte(cfg)) as core, mock.patch.object(gui, "PLYER_AVAILABLE", False):  # 本物の通知を出さない
+                app = gui.LeukocyteGUI(core)
                 self.assertIn("抗原ハッシュ: 1 件", app.lbl_status.opts["text"])
 
                 # 存在しないフォルダ: エラーを出して、スキャンは始めない
