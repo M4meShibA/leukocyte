@@ -1,5 +1,7 @@
 # 白血球 (Leukocyte)
 
+[![tests](https://github.com/M4meShibA/leukocyte/actions/workflows/tests.yml/badge.svg)](https://github.com/M4meShibA/leukocyte/actions/workflows/tests.yml)
+
 Python で作成した、セキュリティの仕組みを学ぶための軽量スキャナーです。ファイルのハッシュ照合と YARA ルールを用いて、疑わしいファイルを検知し、隔離・復元までを扱います。
 
 もともとは、就労移行支援で学ぶ人たちにプレゼントできたら、という思いで作った作品です。受け取った人が、プログラムやセキュリティの仕組みに興味を持つきっかけになれば嬉しいです。
