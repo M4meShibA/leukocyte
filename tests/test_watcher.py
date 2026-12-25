@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import tempfile
 import time
@@ -5,11 +6,12 @@ import unittest
 from pathlib import Path
 
 from leukocyte.quarantine import Quarantine
-from leukocyte.signatures import load_hashes
 from leukocyte.watcher import Watcher, wait_until_stable
 
-EICAR = rb"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
-DB = Path(__file__).resolve().parent.parent / "signatures" / "hashes.txt"
+# 検知させるための、無害な目印。EICARをファイルに書くと、PCのウイルス対策ソフトが先に消してしまい、
+# テストが失敗することがあるので使わない
+BAD = b"leukocyte harmless test sample"
+BAD_SHA = hashlib.sha256(BAD).hexdigest()
 LOG = logging.getLogger("test-watcher")
 
 
@@ -37,13 +39,13 @@ class WatcherTest(unittest.TestCase):
             target.mkdir()
             q = Quarantine(d / "q")
             hits = []
-            w = Watcher(target, load_hashes(DB), q, LOG, exclude=(q.dir,),
+            w = Watcher(target, {BAD_SHA}, q, LOG, exclude=(q.dir,),
                         on_detect=lambda det, rid: hits.append((det, rid)), stable_interval=0.05)
             w.start()
             try:
                 time.sleep(0.3)
                 (target / "clean.txt").write_text("hello")
-                (target / "dropped.bin").write_bytes(EICAR)
+                (target / "dropped.bin").write_bytes(BAD)
                 self.assertTrue(wait_for(lambda: hits), "検知されなかった")
                 time.sleep(0.5)
             finally:
@@ -57,12 +59,12 @@ class WatcherTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             target = Path(d)
             hits = []
-            w = Watcher(target, load_hashes(DB), None, LOG,
+            w = Watcher(target, {BAD_SHA}, None, LOG,
                         on_detect=lambda det, rid: hits.append(rid), stable_interval=0.05)
             w.start()
             try:
                 time.sleep(0.3)
-                (target / "x.bin").write_bytes(EICAR)
+                (target / "x.bin").write_bytes(BAD)
                 self.assertTrue(wait_for(lambda: hits))
             finally:
                 w.stop()

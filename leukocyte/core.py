@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Callable
 
 from .config import Config
-from .logger import get_logger
+from .logger import close_logger, get_logger
 from .quarantine import Quarantine
 from .scanner import Detection, ScanError, scan_dir
 from .signatures import load_hashes
@@ -58,7 +58,11 @@ class Leukocyte:
         self.quarantine = Quarantine(config.quarantine_dir)
 
         if config.signatures_path.exists():
-            self.known_bad = load_hashes(config.signatures_path)
+            bad_lines: list[int] = []
+            self.known_bad = load_hashes(config.signatures_path, bad_lines)
+            if bad_lines:
+                numbers = ", ".join(map(str, bad_lines[:5])) + (" ほか" if len(bad_lines) > 5 else "")
+                self.warnings.append(f"ハッシュ一覧に読めない行が {len(bad_lines)} 行あります(行: {numbers})")
         else:
             self.known_bad = set()
             self.warnings.append(f"ハッシュ一覧が見つかりません: {config.signatures_path}")
@@ -210,3 +214,4 @@ class Leukocyte:
 
     def close(self) -> None:
         self.stop_watch()
+        close_logger(self.log, self.config.log_path)

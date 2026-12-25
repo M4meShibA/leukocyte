@@ -10,8 +10,9 @@ try:
 except ImportError:
     real_yara = None
 
-EICAR = rb"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
-RULE = 'rule T { strings: $a = "EICAR-STANDARD-ANTIVIRUS-TEST-FILE!" ascii condition: $a }\n'
+# EICARは、PCのウイルス対策ソフトに先に消されることがあるので、無害な目印を使う
+MARKER = b"LEUKOCYTE-HARMLESS-TEST-MARKER"
+RULE = 'rule T { strings: $a = "LEUKOCYTE-HARMLESS-TEST-MARKER" ascii condition: $a }\n'
 
 
 class FakeYara:
@@ -114,7 +115,7 @@ class RealYaraTest(unittest.TestCase):
             (d / "rules").mkdir()
             (d / "rules" / "t.yar").write_text(RULE)
             variant = d / "variant.bin"
-            variant.write_bytes(EICAR + b"\r\n\r\n  extra padding")  # ハッシュは変わる
+            variant.write_bytes(MARKER + b"\r\n\r\n  extra padding")  # ハッシュは変わる
             engine = YaraEngine(d / "rules")
             det = check_file(variant, {"0" * 64}, engine)  # ハッシュ一覧には載っていない
             self.assertEqual(det.reasons, ("yara:T",))

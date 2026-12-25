@@ -130,8 +130,8 @@ leukocyte/
   config.py       Configuration management
   logger.py       Logging
 
-tests/
-  test_quarantine.py
+tests/            Unit tests
+.github/workflows/ CI (GitHub Actions)
 
 config.toml
 signatures/
@@ -158,6 +158,10 @@ rules/
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+プッシュやプルリクエストのたびに、GitHub Actions(Windows、Python 3.11 / 3.13)でも同じテストが動きます。
+
+テストでは、EICARをファイルに書きません(PCのウイルス対策ソフトが先に消して、テストが失敗することがあるため)。代わりに無害な目印を使っています。
 
 > 使うときは、必ず無害なサンプルファイルを利用してください。実際のマルウェアを扱ってはいけません。動作確認には、アンチウイルス検査用の無害なテスト文字列(EICAR)を使えます。
 
